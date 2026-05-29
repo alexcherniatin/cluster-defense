@@ -1,0 +1,1945 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Cluster Defense 🐸</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #0c1430;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Trebuchet MS", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    touch-action: none;
+  }
+  #game { display: block; cursor: crosshair; }
+  /* Кнопка mute поверх канваса */
+  #mute {
+    position: fixed; top: 14px; right: 14px; z-index: 10;
+    width: 46px; height: 46px; border-radius: 14px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 22px; cursor: pointer;
+    background: rgba(20, 28, 60, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff; backdrop-filter: blur(6px);
+    transition: transform .12s ease, background .12s ease;
+  }
+  #mute:hover { transform: scale(1.08); background: rgba(40, 52, 100, 0.7); }
+  #mute:active { transform: scale(0.94); }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="mute" title="Sound (M)">🔊</div>
+
+<script>
+"use strict";
+/* ============================================================================
+   CLUSTER DEFENSE — хук-механика защиты кластера.
+   Один файл, Canvas 2D, vanilla JS, процедурная графика и звук.
+   ----------------------------------------------------------------------------
+   БЛОК КОНСТАНТ ДЛЯ ТЮНИНГА
+   ========================================================================== */
+const CFG = {
+  // --- Кластер (ядро + лягушка) ---
+  CLUSTER_HP:        100,    // максимальное HP
+  CLUSTER_R:         62,     // радиус кувшинки (зона укуса)
+
+  // --- Хук / язык ---
+  HOOK_LENGTH:       360,    // макс. длина языка (px)
+  HOOK_SPEED:        1250,   // скорость выброса (px/s)
+  HOOK_RETRACT:      950,    // базовая скорость втягивания (px/s)
+  HOOK_COOLDOWN:     0.42,   // кулдаун после выстрела (с)
+  HOOK_ARC:          52,     // высота дуги (псевдо-3D подъём)
+  HOOK_TIP_R:        16,     // радиус кончика для попадания
+
+  // --- Комбо ---
+  COMBO_WINDOW:      2.3,    // окно поддержания комбо (с)
+  COMBO_MAX:         10,     // максимальный множитель
+
+  // --- Волны ---
+  WAVE_BASE_COUNT:   6,      // врагов в 1-й волне
+  WAVE_COUNT_GROW:   3,      // +врагов за каждую волну
+  WAVE_SPAWN_INT:    0.85,   // интервал спавна (с)
+  WAVE_SPAWN_ACCEL:  0.045,  // ускорение спавна за волну
+  WAVE_SPAWN_MIN:    0.32,   // минимальный интервал спавна
+  WAVE_SEED:         3,      // мгновенный «затравочный» спавн в начале волны (карта не пустует)
+  WAVE_BREAK:        8,      // пауза между волнами (с)
+  SPAWN_MARGIN_MIN:  20,     // спавн чуть за краем экрана (враг сразу виден) — мин/макс отступ
+  SPAWN_MARGIN_MAX:  70,
+
+  // --- Золотой враг ---
+  GOLD_MIN: 9, GOLD_MAX: 18, // интервал шанса появления (с)
+  GOLD_LIFE: 5.5,            // сколько живёт на экране (с)
+  GOLD_HEAL: 18,             // лечение при поимке
+
+  // --- Демир (пасхалка) ---
+  DEMIR_MIN: 10, DEMIR_MAX: 20,
+
+  // --- Хитстоп / слоу-мо (множитель времени) ---
+  HITSTOP_NORMAL: 0.06,      // заморозка кадра при обычной поимке (с)
+  HITSTOP_HEAVY:  0.11,      // на толстяке / цепочке из 3+
+  HITSTOP_BOSS:   0.14,      // при попадании по боссу
+  SLOWMO_DUR:     0.7,       // длительность слоу-мо (с)
+  SLOWMO_SCALE:   0.3,       // целевой множитель времени в слоу-мо
+  COMBO_SLOWMO:   6,         // на каком комбо триггерить слоу-мо
+
+  // --- Боссы ---
+  BOSS_EVERY:     1,         // босс в КАЖДОЙ волне (жюри увидит его сразу)
+  BOSS_HP_GROW:   1,         // +HP за каждую следующую волну
+  BOSS_KNOCKBACK: 420,       // сила отброса босса хуком (px/s)
+  BOSS_STUN:      0.35,      // оглушение босса после хита (с)
+  BOSS_SCORE:     200,       // бонус очков за босса (×номер волны)
+
+  // --- Апгрейды файрвола (язык) ---
+  CHAIN_DEFAULT:  2,         // целей в цепочке по умолчанию (вкл. первую)
+  CHAIN_MAX:      4,         // предел апгрейда цепочки
+  CHAIN_RADIUS:   150,       // радиус перескока на следующего врага (px)
+  CHAIN_BONUS:    8,         // бонус очков за доп. звено (×комбо)
+  SHOTS_MAX:      3,         // макс. одновременных «языков» (double/triple)
+  FAN_SPREAD:     0.17,      // угол веера при мульти-выстреле (рад)
+  NET_MAX:        4,         // предел апгрейда «шире сеть» (радиус кончика)
+  NET_STEP:       7,         // +радиус кончика за уровень
+
+  // --- Музыка ---
+  BPM: 112,
+  MUSIC_ROOT: 0,             // 0 = A2 (110 Гц)
+
+  // --- Палитра ---
+  COL_HP_HI:  '#6ee87a',
+  COL_HP_MID: '#ffd24a',
+  COL_HP_LO:  '#ff5a6e',
+};
+
+// Типы врагов (рескин под веб-трафик): цвет / размер / скорость / "вес" / урон / очки / подпись.
+// Геймплейные числа НЕ менялись — только color/glow/label (флавор HTTP).
+const ENEMY_TYPES = {
+  // Спам-бот → обычный краулер, бирюзовый трафик
+  bug:    { r:18, speed:62,  weight:1.0, dmg:7,  pts:10, color:'#3fd9c0', glow:'#bff6ec', label:'GET' },
+  // DDoS / флуд → быстрый рой пакетов, электрик-синий
+  fast:   { r:13, speed:132, weight:0.8, dmg:5,  pts:8,  color:'#5a9cff', glow:'#cfe0ff', label:'SYN', erratic:1.7 },
+  // Тяжёлый payload / малварь → толстяк, фиолетовый
+  tank:   { r:31, speed:33,  weight:2.5, dmg:16, pts:22, color:'#b07cff', glow:'#e2ccff', label:'PAYLOAD' },
+  // Эксплойт / zero-day → бомбер, тревожно-красный
+  bomber: { r:21, speed:78,  weight:1.2, dmg:34, pts:18, color:'#ff5a6e', glow:'#ffb6c0', label:'0-DAY', bomb:true },
+  // Валидный запрос / кэш-хит → золотой бонус, зелёно-золотой
+  gold:   { r:16, speed:155, weight:1.0, dmg:0,  pts:60, color:'#ffd24a', glow:'#fff0b0', label:'200 OK', gold:true, erratic:1.2 },
+};
+
+// Боссы: крупные, медленные, с собственным HP (несколько попаданий хуком).
+// minionEvery — раз в сколько секунд босс спавнит прислужника (0 = не спавнит).
+const BOSS_TYPES = {
+  // не спавнит прислужников, тяжёлый — серия быстрых хитов
+  bossA: { r:60, speed:30, weight:99, dmg:28, pts:0, hp:5, color:'#ff5a6e', glow:'#ffb3c0', boss:true, minionEvery:0, name:'RANSOMWARE' },
+  // спавнит спам-ботов
+  bossB: { r:70, speed:24, weight:99, dmg:38, pts:0, hp:7, color:'#b07cff', glow:'#e0ccff', boss:true, minionEvery:4, name:'BOTNET MASTER' },
+  // флудит пакетами (макс. прислужников)
+  bossC: { r:80, speed:34, weight:99, dmg:32, pts:0, hp:9, color:'#54e6ff', glow:'#c8f7ff', boss:true, minionEvery:3, name:'TRAFFIC SPIKE' },
+};
+
+/* ============================================================================
+   УТИЛИТЫ
+   ========================================================================== */
+const TAU = Math.PI * 2;
+const rand     = (a, b) => a + Math.random() * (b - a);
+const randInt  = (a, b) => Math.floor(rand(a, b + 1));
+const clamp    = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp     = (a, b, t) => a + (b - a) * t;
+const dist2    = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx*dx + dy*dy; };
+const pick     = arr => arr[Math.floor(Math.random() * arr.length)];
+const easeOut  = t => 1 - Math.pow(1 - t, 3);
+
+function pickWeighted(weights) {
+  let total = 0;
+  for (const k in weights) total += weights[k];
+  let r = Math.random() * total;
+  for (const k in weights) { r -= weights[k]; if (r <= 0) return k; }
+  return Object.keys(weights)[0];
+}
+
+/* ============================================================================
+   ВРЕМЯ — хитстоп и слоу-мо через множитель timeScale.
+   Геймплей умножается на Time.scale*dt; UI/музыка идут на реальном времени.
+   Таймеры считаются в РЕАЛЬНЫХ секундах, поэтому сами на себя не влияют.
+   ========================================================================== */
+const Time = {
+  scale: 1,
+  hitstop: 0,                 // оставшаяся заморозка (реальные секунды)
+  slowT: 0, slowDur: 0, slowTarget: 1,
+
+  reset() { this.scale = 1; this.hitstop = 0; this.slowT = 0; this.slowDur = 0; this.slowTarget = 1; },
+
+  freeze(sec) { this.hitstop = Math.max(this.hitstop, sec); },   // мгновенная пауза кадра
+
+  slowmo(dur, target) {       // плавный спад к target и обратно к 1
+    if (this.slowT <= 0) { this.slowDur = dur; this.slowT = dur; this.slowTarget = target; }
+    else { this.slowT = Math.max(this.slowT, dur); this.slowDur = Math.max(this.slowDur, this.slowT);
+           this.slowTarget = Math.min(this.slowTarget, target); }
+  },
+
+  update(rdt) {
+    if (this.hitstop > 0) { this.hitstop -= rdt; this.scale = 0; return; }
+    if (this.slowT > 0) {
+      this.slowT -= rdt;
+      const q = 1 - clamp(this.slowT / this.slowDur, 0, 1);  // 0→1 по ходу
+      const env = Math.sin(q * Math.PI);                     // ease in/out: 0→1→0
+      this.scale = lerp(1, this.slowTarget, env);
+      if (this.slowT <= 0) { this.scale = 1; this.slowTarget = 1; this.slowDur = 0; }
+      return;
+    }
+    this.scale = 1;
+  },
+};
+
+/* ============================================================================
+   ЗВУК — WebAudio, всё процедурно. master → musicGain / sfxGain.
+   ========================================================================== */
+const Sound = {
+  ctx: null, master: null, music: null, sfx: null,
+  ready: false, muted: false, bossMode: false,
+  musicTimer: null, nextNote: 0, step: 0,
+
+  init() {
+    if (this.ready) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;                            // фолбэк: без звука всё работает
+    this.ctx = new AC();
+    this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.9;
+    this.master.connect(this.ctx.destination);
+    this.music = this.ctx.createGain(); this.music.gain.value = 0.42; // музыка заметно тише
+    this.music.connect(this.master);
+    this.sfx = this.ctx.createGain(); this.sfx.gain.value = 1.0;
+    this.sfx.connect(this.master);
+    this.ready = true;
+  },
+  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); },
+  setMuted(m) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 0.9; },
+
+  // Базовый тон с мягкими fade in/out (без щелчков), опц. свип частоты.
+  tone({ freq = 440, freq2 = null, dur = 0.15, type = 'sine', vol = 0.3,
+         dest = null, at = null, attack = 0.012 }) {
+    if (!this.ready) return;
+    const t = at !== null ? at : this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    if (freq2) osc.frequency.exponentialRampToValueAtTime(Math.max(1, freq2), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g); g.connect(dest || this.sfx);
+    osc.start(t); osc.stop(t + dur + 0.03);
+  },
+  semi(n) { return 110 * Math.pow(2, n / 12); }, // A2-относительная частота
+
+  // --- Эффекты ---
+  shoot()       { this.tone({ freq: 780, freq2: 170, dur: 0.16, type: 'sawtooth', vol: 0.20 }); },
+  catch(combo)  {
+    const base = Math.min(900, 420 + combo * 55);
+    this.tone({ freq: base, freq2: base * 1.9, dur: 0.13, type: 'triangle', vol: 0.30 });
+    this.tone({ freq: base * 0.5, freq2: base, dur: 0.10, type: 'sine', vol: 0.16, attack: 0.005 });
+  },
+  hurt()        { this.tone({ freq: 210, freq2: 70, dur: 0.30, type: 'square', vol: 0.26 }); },
+  explode()     {
+    this.tone({ freq: 130, freq2: 38, dur: 0.55, type: 'sawtooth', vol: 0.42 });
+    this.tone({ freq: 90,  freq2: 30, dur: 0.45, type: 'square',   vol: 0.30 });
+  },
+  ding()        {
+    const t = this.ready ? this.ctx.currentTime : 0;
+    this.tone({ freq: 920,  dur: 0.18, type: 'sine', vol: 0.30, at: t });
+    this.tone({ freq: 1380, dur: 0.22, type: 'sine', vol: 0.26, at: t + 0.09 });
+  },
+  cheer(big)    {
+    const v = big ? 0.22 : 0.16;
+    const t = this.ready ? this.ctx.currentTime : 0;
+    this.tone({ freq: 300, freq2: 620, dur: 0.16, type: 'triangle', vol: v, at: t });
+    this.tone({ freq: 480, freq2: 880, dur: 0.18, type: 'triangle', vol: v, at: t + 0.1 });
+  },
+  upgrade()     { this.tone({ freq: 520, freq2: 990, dur: 0.2, type: 'triangle', vol: 0.25 }); },
+
+  // --- Фоновая музыка: look-ahead планировщик на ctx.currentTime ---
+  startMusic() {
+    if (!this.ready || this.musicTimer) return;
+    this.step = 0;
+    this.nextNote = this.ctx.currentTime + 0.1;
+    this.musicTimer = setInterval(() => this.scheduler(), 25);
+  },
+  bpm() { return this.bossMode ? CFG.BPM * 1.18 : CFG.BPM; }, // на боссе темп ускоряется
+  scheduler() {
+    const ahead = 0.13;
+    const eighth = (60 / this.bpm()) / 2;
+    while (this.nextNote < this.ctx.currentTime + ahead) {
+      this.scheduleStep(this.step, this.nextNote);
+      this.nextNote += eighth;
+      this.step = (this.step + 1) % 32;          // 4 такта по 8 восьмых
+    }
+  },
+  scheduleStep(step, time) {
+    const beat = 60 / this.bpm();
+    const bar = Math.floor(step / 8) % 4;
+    const roots = [0, 5, 7, 5];                  // A - D - E - D (I-IV-V-IV)
+    const root = CFG.MUSIC_ROOT + roots[bar];
+    // на боссе — минорная пентатоника (темнее/тревожнее)
+    const PENT = this.bossMode ? [0, 3, 5, 7, 10] : [0, 2, 4, 7, 9];
+
+    // Бас на каждую долю (на боссе — злее, sawtooth + доп. октава)
+    if (step % 2 === 0) {
+      this.tone({ freq: this.semi(root - 12), dur: beat * 0.42,
+                  type: this.bossMode ? 'sawtooth' : 'sine',
+                  vol: this.bossMode ? 0.26 : 0.30, dest: this.music, at: time });
+      if (this.bossMode) {
+        this.tone({ freq: this.semi(root - 24), dur: beat * 0.5, type: 'square',
+                    vol: 0.10, dest: this.music, at: time });
+      }
+    }
+    // Лид (triangle) по фигуре пентатоники
+    const LEAD = [0,-1, 1,-1, 2, 1,-1, 2, 3,-1, 2,-1, 1,-1, 0,-1]; // -1 = пауза
+    const idx = LEAD[step % 16];
+    if (idx >= 0) {
+      this.tone({ freq: this.semi(root + PENT[idx] + 12), dur: beat * 0.36,
+                  type: 'triangle', vol: 0.15, dest: this.music, at: time, attack: 0.01 });
+      // При высоком комбо — лёгкий второй слой октавой выше
+      if (Game.comboStreak >= 4) {
+        this.tone({ freq: this.semi(root + PENT[idx] + 24), dur: beat * 0.3,
+                    type: 'square', vol: 0.06, dest: this.music, at: time });
+      }
+    }
+  },
+};
+
+/* ============================================================================
+   ПАРТИКЛЫ
+   ========================================================================== */
+class Particle {
+  constructor(x, y, o) {
+    this.x = x; this.y = y;
+    this.vx = o.vx; this.vy = o.vy;
+    this.life = o.life; this.max = o.life;
+    this.r = o.r; this.color = o.color;
+    this.grav = o.grav || 0; this.drag = o.drag || 1;
+    this.glow = o.glow !== false;
+    this.char = o.char || null;     // если задан — рисуется как «бит» 0/1, а не искра
+    this.dead = false;
+  }
+  update(dt) {
+    this.x += this.vx * dt; this.y += this.vy * dt;
+    this.vy += this.grav * dt;
+    this.vx *= Math.pow(this.drag, dt * 60);
+    this.vy *= Math.pow(this.drag, dt * 60);
+    this.life -= dt;
+    if (this.life <= 0) this.dead = true;
+  }
+  draw(ctx) {
+    const a = clamp(this.life / this.max, 0, 1);
+    // «бит»-частица: монокод 0/1 вместо круга
+    if (this.char) {
+      ctx.globalAlpha = a;
+      ctx.font = `700 ${this.r * 3.4}px ui-monospace, "SF Mono", monospace`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = this.color;
+      ctx.fillText(this.char, this.x, this.y);
+      ctx.globalAlpha = 1;
+      return;
+    }
+    const r = this.r * (0.5 + a * 0.5);
+    if (this.glow) {
+      const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, r * 2.2);
+      g.addColorStop(0, this.color);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = a * 0.9;
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(this.x, this.y, r * 2.2, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = a;
+    ctx.fillStyle = this.color;
+    ctx.beginPath(); ctx.arc(this.x, this.y, r, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* ============================================================================
+   ВСПЛЫВАЮЩИЙ ТЕКСТ (+10, COMBO x3!)
+   ========================================================================== */
+class FloatText {
+  constructor(x, y, text, color, size) {
+    this.x = x; this.y = y; this.text = text; this.color = color;
+    this.size = size || 22; this.life = 1.1; this.max = 1.1;
+    this.vy = -54; this.dead = false; this.t = 0;
+  }
+  update(dt) {
+    this.t += dt;
+    this.y += this.vy * dt; this.vy *= 0.94;
+    this.life -= dt;
+    if (this.life <= 0) this.dead = true;
+  }
+  draw(ctx) {
+    const a = clamp(this.life / this.max, 0, 1);
+    const pop = this.t < 0.12 ? 1 + (0.12 - this.t) * 4 : 1;
+    ctx.globalAlpha = a;
+    ctx.font = `900 ${this.size * pop}px system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(8,12,30,0.85)';
+    ctx.strokeText(this.text, this.x, this.y);
+    ctx.fillStyle = this.color;
+    ctx.fillText(this.text, this.x, this.y);
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* ============================================================================
+   ВРАГ
+   ========================================================================== */
+class Enemy {
+  constructor(type) {
+    const def = ENEMY_TYPES[type] || BOSS_TYPES[type];
+    this.type = type;
+    Object.assign(this, def);
+    this.def = def;
+    this.boss = !!def.boss;
+    // Спавн ЧУТЬ за краем экрана (враг появляется почти сразу — карта не пустует)
+    const ang = rand(0, TAU);
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    const edge = Math.min(W / 2 / Math.max(0.0001, Math.abs(ca)),
+                          H / 2 / Math.max(0.0001, Math.abs(sa)));
+    const margin = this.boss ? 24 : rand(CFG.SPAWN_MARGIN_MIN, CFG.SPAWN_MARGIN_MAX);
+    const spawnR = edge + margin + this.r;
+    this.x = center.x + ca * spawnR;
+    this.y = center.y + sa * spawnR;
+    this.wander = rand(0, TAU);
+    this.wanderSpeed = rand(1.2, 2.4) * (def.erratic || 1) * (this.boss ? 0.3 : 1);
+    this.wanderAmt = 0.45 * (def.erratic || 1) * (this.boss ? 0.4 : 1);
+    this.caught = false;
+    this.gnawing = false;
+    this.dead = false;
+    this.biteT = 0.4;
+    this.z = 0;                 // высота (для затягивания)
+    this.pulse = rand(0, TAU);
+    this.life = def.gold ? CFG.GOLD_LIFE : Infinity;
+    this.trail = [];
+    this.scale = 0;             // анимация появления
+    this.chomp = 0;
+    // поля босса
+    if (this.boss) {
+      this.maxHp = def.hp; this.hp = def.hp;
+      this.stun = 0; this.kvx = 0; this.kvy = 0; this.hitFlash = 0;
+      this.minionEvery = def.minionEvery || 0;
+      this.minionT = this.minionEvery;
+    }
+  }
+  update(dt) {
+    if (this.boss) { this.updateBoss(dt); return; }
+
+    this.pulse += dt * 4;
+    this.scale = Math.min(1, this.scale + dt * 4);
+
+    // короткий трейл
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > 7) this.trail.shift();
+
+    if (this.caught) return;    // движением управляет язык
+
+    // Золотой исчезает по таймеру
+    if (this.gold) {
+      this.life -= dt;
+      if (this.life <= 0) { this.dead = true; return; }
+    }
+
+    const d = Math.hypot(center.x - this.x, center.y - this.y);
+
+    // Достиг кластера?
+    if (d <= CFG.CLUSTER_R + this.r) {
+      if (this.bomb) { Game.bomberHit(this); return; }
+      this.gnawing = true;
+      // прижать к краю кластера
+      const a = Math.atan2(this.y - center.y, this.x - center.x);
+      this.x = center.x + Math.cos(a) * (CFG.CLUSTER_R + this.r * 0.8);
+      this.y = center.y + Math.sin(a) * (CFG.CLUSTER_R + this.r * 0.8);
+      this.biteT -= dt;
+      this.chomp = Math.max(0, this.chomp - dt * 3);
+      if (this.biteT <= 0) {
+        this.biteT = 0.85;
+        this.chomp = 1;
+        Game.damage(this.dmg, this.x, this.y);
+      }
+      return;
+    }
+
+    // Движение к центру с wandering
+    this.wander += dt * this.wanderSpeed;
+    const base = Math.atan2(center.y - this.y, center.x - this.x);
+    const ang = base + Math.sin(this.wander) * this.wanderAmt;
+    this.x += Math.cos(ang) * this.speed * dt;
+    this.y += Math.sin(ang) * this.speed * dt;
+  }
+
+  // Босс: ползёт к кластеру, не затягивается хуком — хук бьёт по HP и отбрасывает.
+  updateBoss(dt) {
+    this.pulse += dt * 4;
+    this.scale = Math.min(1, this.scale + dt * 2);
+    if (this.hitFlash > 0) this.hitFlash -= dt * 3;
+    if (this.stun > 0) this.stun -= dt;
+
+    // трейл
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > 7) this.trail.shift();
+
+    // отброс (knockback) с затуханием
+    this.x += this.kvx * dt; this.y += this.kvy * dt;
+    const decay = Math.pow(0.015, dt);
+    this.kvx *= decay; this.kvy *= decay;
+
+    // спавн прислужников
+    if (this.minionEvery) {
+      this.minionT -= dt;
+      if (this.minionT <= 0) { this.minionT = this.minionEvery; Game.spawnMinion(this); }
+    }
+
+    const d = Math.hypot(center.x - this.x, center.y - this.y);
+    if (d <= CFG.CLUSTER_R + this.r) {
+      this.gnawing = true;
+      const a = Math.atan2(this.y - center.y, this.x - center.x);
+      this.x = center.x + Math.cos(a) * (CFG.CLUSTER_R + this.r * 0.7);
+      this.y = center.y + Math.sin(a) * (CFG.CLUSTER_R + this.r * 0.7);
+      this.biteT -= dt;
+      this.chomp = Math.max(0, this.chomp - dt * 3);
+      if (this.biteT <= 0) { this.biteT = 1.0; this.chomp = 1; Game.damage(this.dmg, this.x, this.y, true); }
+      return;
+    }
+
+    // ползёт к центру (медленно), пока не оглушён
+    if (this.stun <= 0) {
+      this.wander += dt * this.wanderSpeed;
+      const base = Math.atan2(center.y - this.y, center.x - this.x);
+      const ang = base + Math.sin(this.wander) * this.wanderAmt;
+      this.x += Math.cos(ang) * this.speed * dt;
+      this.y += Math.sin(ang) * this.speed * dt;
+    }
+  }
+
+  draw(ctx) {
+    if (this.boss) { this.drawBoss(ctx); return; }
+    const s = easeOut(this.scale);
+    const r = this.r * s * (this.gnawing ? 1 - this.chomp * 0.12 : 1);
+
+    // Трейл (свечение)
+    for (let i = 0; i < this.trail.length; i++) {
+      const t = this.trail[i];
+      const a = (i / this.trail.length) * 0.25 * s;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = this.glow;
+      ctx.beginPath(); ctx.arc(t.x, t.y, r * 0.7, 0, TAU); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Тень на воде (псевдо-3D, со смещением по высоте z)
+    const shY = this.y + r * 0.5 + this.z * 0.6;
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = '#05040f';
+    ctx.beginPath();
+    ctx.ellipse(this.x, shY, r * 1.0, r * 0.45, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Поднятая позиция при затягивании
+    const dy = -this.z;
+
+    // Бомбер: тревожное кольцо
+    if (this.bomb) {
+      const pr = r + 6 + Math.sin(this.pulse) * 4;
+      ctx.strokeStyle = `rgba(255,90,110,${0.4 + 0.3 * Math.sin(this.pulse)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(this.x, this.y + dy, pr, 0, TAU); ctx.stroke();
+    }
+    // Золотой: искристое кольцо + мерцание
+    if (this.gold) {
+      ctx.strokeStyle = `rgba(255,232,120,${0.5 + 0.4 * Math.sin(this.pulse * 1.6)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(this.x, this.y + dy, r + 5 + Math.sin(this.pulse) * 3, 0, TAU); ctx.stroke();
+    }
+
+    // Свечение (bloom)
+    const gr = ctx.createRadialGradient(this.x, this.y + dy, 0, this.x, this.y + dy, r * 2.4);
+    gr.addColorStop(0, this.glow);
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.arc(this.x, this.y + dy, r * 2.4, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Тело (сочный градиент-сфера)
+    const body = ctx.createRadialGradient(
+      this.x - r * 0.35, this.y + dy - r * 0.4, r * 0.1,
+      this.x, this.y + dy, r);
+    body.addColorStop(0, '#ffffff');
+    body.addColorStop(0.25, this.glow);
+    body.addColorStop(1, this.color);
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.arc(this.x, this.y + dy, r, 0, TAU); ctx.fill();
+
+    // Глазки-усики, чтобы читалось как «жук», а не круг
+    ctx.fillStyle = 'rgba(10,10,25,0.85)';
+    const eo = r * 0.34;
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(this.x + sx * eo, this.y + dy - r * 0.15, r * 0.16, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(this.x + sx * eo - r * 0.04, this.y + dy - r * 0.2, r * 0.06, 0, TAU);
+      ctx.fill();
+    }
+
+    // Подпись-статус (HTTP-флавор: GET / SYN / PAYLOAD / 0-DAY / 200 OK)
+    if (this.label && s > 0.55) {
+      const fs = Math.max(9, r * 0.55);
+      ctx.font = `700 ${fs}px ui-monospace, "SF Mono", monospace`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const ly = this.y + dy + r + fs * 0.95;
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(8,12,30,0.85)';
+      ctx.strokeText(this.label, this.x, ly);
+      ctx.fillStyle = this.glow;
+      ctx.fillText(this.label, this.x, ly);
+    }
+  }
+
+  // Отрисовка босса: крупный пульсирующий враг + HP-полоса над ним.
+  drawBoss(ctx) {
+    const s = easeOut(this.scale);
+    const pr = 1 + Math.sin(this.pulse) * 0.04;       // пульсация
+    const r = this.r * s * pr * (this.gnawing ? 1 - this.chomp * 0.08 : 1);
+    const x = this.x, y = this.y;
+
+    // тень
+    ctx.globalAlpha = 0.32; ctx.fillStyle = '#04030c';
+    ctx.beginPath(); ctx.ellipse(x, y + r * 0.5, r * 1.1, r * 0.5, 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // мощная аура
+    const aura = ctx.createRadialGradient(x, y, 0, x, y, r * 2.6);
+    aura.addColorStop(0, this.glow);
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.6 + 0.2 * Math.sin(this.pulse);
+    ctx.fillStyle = aura;
+    ctx.beginPath(); ctx.arc(x, y, r * 2.6, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // тревожное вращающееся кольцо
+    ctx.strokeStyle = `rgba(255,255,255,${0.25 + 0.2 * Math.sin(this.pulse * 1.5)})`;
+    ctx.lineWidth = 3; ctx.setLineDash([14, 12]);
+    ctx.beginPath(); ctx.arc(x, y, r + 12, this.pulse * 0.5, this.pulse * 0.5 + TAU); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // тело
+    const body = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+    body.addColorStop(0, '#ffffff');
+    body.addColorStop(0.22, this.glow);
+    body.addColorStop(1, this.color);
+    ctx.fillStyle = body;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+
+    // тёмное ядро-«панцирь»
+    ctx.globalAlpha = 0.35; ctx.fillStyle = '#1a0e22';
+    ctx.beginPath(); ctx.arc(x, y, r * 0.55, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // злые глаза (под наклоном)
+    const eo = r * 0.32;
+    ctx.fillStyle = '#fff';
+    for (const sx of [-1, 1]) {
+      ctx.save();
+      ctx.translate(x + sx * eo, y - r * 0.12); ctx.rotate(sx * -0.35);
+      ctx.beginPath(); ctx.ellipse(0, 0, r * 0.2, r * 0.12, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#10261a';
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.07, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.restore();
+    }
+
+    // вспышка при попадании
+    if (this.hitFlash > 0) {
+      ctx.globalAlpha = clamp(this.hitFlash, 0, 1) * 0.7;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // HP-полоса над боссом
+    const bw = r * 2.2, bh = 10, bx = x - bw / 2, by = y - r - 26;
+    const frac = clamp(this.hp / this.maxHp, 0, 1);
+    roundRect(ctx, bx - 2, by - 2, bw + 4, bh + 4, 6);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill();
+    roundRect(ctx, bx, by, bw * frac, bh, 5);
+    ctx.fillStyle = frac > 0.5 ? '#ff8aa0' : frac > 0.25 ? '#ffd24a' : '#ff5a6e';
+    ctx.fill();
+    ctx.font = '800 12px system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(this.name + '  ' + Math.max(0, this.hp) + '/' + this.maxHp, x, by - 4);
+  }
+}
+
+/* ============================================================================
+   ЯЗЫК-ХУК
+   ========================================================================== */
+class Tongue {
+  constructor() {
+    this.state = 'idle';  // idle | out | in
+    this.len = 0;
+    this.dir = { x: 1, y: 0 };
+    this.ox = 0; this.oy = 0;
+    this.caught = null;
+    this.chain = [];      // цепочка пойманных врагов (1+ при цепном хуке)
+    this.cooldown = 0;
+  }
+  // Запуск под заданным углом (кулдаун/гейтинг — на уровне Game.fire, см. мульти-выстрел)
+  fireDir(angle) {
+    const mx = center.x + Math.cos(player.aim) * 16;
+    const my = center.y + Math.sin(player.aim) * 16;
+    this.dir = { x: Math.cos(angle), y: Math.sin(angle) };
+    this.ox = mx; this.oy = my;
+    this.len = 0; this.caught = null; this.chain = []; this.state = 'out';
+  }
+
+  // Начать цепочку: первый враг + перескоки на ближайших в радиусе.
+  startChain(first) {
+    this.chain = [first];
+    first.caught = true; first.gnawing = false;
+    let from = first;
+    const r2 = CFG.CHAIN_RADIUS * CFG.CHAIN_RADIUS;
+    while (this.chain.length < Game.hook.maxChain) {
+      let best = null, bestD = r2;
+      for (const e of Game.enemies) {
+        if (e.dead || e.caught || e.boss) continue;
+        const dd = dist2(from.x, from.y, e.x, e.y);
+        if (dd < bestD) { bestD = dd; best = e; }
+      }
+      if (!best) break;
+      best.caught = true; best.gnawing = false;
+      this.chain.push(best);
+      from = best;
+    }
+    this.caught = first;   // для совместимости
+  }
+  get tipX() { return this.ox + this.dir.x * this.len; }
+  get tipY() { return this.oy + this.dir.y * this.len; }
+  get progress() { return clamp(this.len / Game.hook.length, 0, 1); }
+  get height() { return Math.sin(this.progress * Math.PI) * CFG.HOOK_ARC; }
+
+  update(dt, enemies) {
+    if (this.state === 'out') {
+      this.len += Game.hook.speed * dt;
+      const tx = this.tipX, ty = this.tipY;
+      // Поиск ближайшей цели у кончика
+      for (const e of enemies) {
+        if (e.dead || e.caught) continue;
+        const rr = e.r + Game.hook.tipR;
+        if (dist2(tx, ty, e.x, e.y) < rr * rr) {
+          if (e.boss) {                       // по боссу — урон+отброс, язык втягивается пустым
+            Game.hitBoss(e, tx, ty);
+            this.caught = null; this.chain = [];
+          } else {
+            this.startChain(e);               // обычный враг — начинаем цепочку
+          }
+          this.state = 'in';
+          break;
+        }
+      }
+      if (this.len >= Game.hook.length) this.state = 'in'; // промах
+
+    } else if (this.state === 'in') {
+      // скорость втягивания — по самому тяжёлому звену цепи
+      let w = 1;
+      for (const e of this.chain) if (!e.dead) w = Math.max(w, e.weight);
+      const pull = this.chain.length ? Game.hook.retract / w : Game.hook.retract * 1.5;
+      this.len -= pull * dt;
+
+      if (this.chain.length) {
+        const head = this.chain[0];
+        head.x = this.tipX; head.y = this.tipY; head.z = this.height;
+        // остальные звенья тянем к центру общим рывком
+        for (let i = 1; i < this.chain.length; i++) {
+          const e = this.chain[i];
+          const a = Math.atan2(center.y - e.y, center.x - e.x);
+          e.x += Math.cos(a) * pull * 0.92 * dt;
+          e.y += Math.sin(a) * pull * 0.92 * dt;
+          e.z = this.height * 0.8;
+        }
+        if (Math.random() < 0.6) Game.spawnSpark(this.tipX, this.tipY, head.glow, 0.5);
+      }
+
+      if (this.len <= 0) {
+        this.len = 0;
+        if (this.chain.length) Game.resolveCatch(this.chain);
+        this.caught = null; this.chain = [];
+        this.state = 'idle';
+      }
+    }
+  }
+
+  draw(ctx) {
+    if (this.state === 'idle') return;
+    const tx = this.tipX, ty = this.tipY;
+    const h = this.height;
+    // Контрольная точка дуги (поднята вверх для псевдо-3D)
+    const cx = (this.ox + tx) / 2;
+    const cy = (this.oy + ty) / 2 - h;
+
+    // Тень языка на воде
+    ctx.globalAlpha = 0.2;
+    ctx.strokeStyle = '#05040f';
+    ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(this.ox, this.oy);
+    ctx.quadraticCurveTo((this.ox + tx) / 2, (this.oy + ty) / 2, tx, ty);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Сам язык (розовый градиент)
+    const tipUpY = ty - h;
+    const grad = ctx.createLinearGradient(this.ox, this.oy, tx, tipUpY);
+    grad.addColorStop(0, '#ff8fb0');
+    grad.addColorStop(1, '#ff5d86');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 8; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(this.ox, this.oy);
+    ctx.quadraticCurveTo(cx, cy, tx, tipUpY);
+    ctx.stroke();
+
+    // Кончик-присоска
+    const tipGlow = ctx.createRadialGradient(tx, tipUpY, 0, tx, tipUpY, 16);
+    tipGlow.addColorStop(0, '#ffd0e0');
+    tipGlow.addColorStop(1, 'rgba(255,93,134,0)');
+    ctx.fillStyle = tipGlow;
+    ctx.beginPath(); ctx.arc(tx, tipUpY, 16, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#ff7aa0';
+    ctx.beginPath(); ctx.arc(tx, tipUpY, 6, 0, TAU); ctx.fill();
+
+    // Цепные звенья — светящиеся сегменты между пойманными врагами
+    if (this.chain && this.chain.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,170,210,0.95)';
+      ctx.lineWidth = 6; ctx.lineCap = 'round';
+      ctx.shadowColor = '#ff7aa0'; ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.moveTo(tx, tipUpY);
+      for (let i = 1; i < this.chain.length; i++) {
+        const e = this.chain[i];
+        ctx.lineTo(e.x, e.y - (e.z || 0));
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+/* ============================================================================
+   ИГРОК — кувшинка (кластер) + лягушка-защитник + HP-кольцо
+   ========================================================================== */
+const player = {
+  aim: -Math.PI / 2,
+  sx: 1, sy: 1,            // текущий squash
+  tsx: 1, tsy: 1,          // целевой squash
+  blink: 0, blinkT: rand(2, 5),
+
+  squash(x, y) { this.tsx = x; this.tsy = y; },
+  eat() { this.tsx = 1.25; this.tsy = 0.75; },
+
+  update(dt) {
+    // аим к курсору
+    this.aim = Math.atan2(mouse.y - center.y, mouse.x - center.x);
+    // возврат squash к норме (пружинка)
+    this.tsx = lerp(this.tsx, 1, 1 - Math.pow(0.001, dt));
+    this.tsy = lerp(this.tsy, 1, 1 - Math.pow(0.001, dt));
+    this.sx = lerp(this.sx, this.tsx, 1 - Math.pow(0.0001, dt));
+    this.sy = lerp(this.sy, this.tsy, 1 - Math.pow(0.0001, dt));
+    // моргание
+    this.blinkT -= dt;
+    if (this.blinkT <= 0) { this.blink = 0.12; this.blinkT = rand(2.5, 6); }
+    if (this.blink > 0) this.blink -= dt;
+  },
+
+  draw(ctx) {
+    const cx = center.x, cy = center.y;
+    const R = CFG.CLUSTER_R;
+
+    // Тень кувшинки
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = '#04030c';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + R * 0.4, R * 1.15, R * 0.6, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Платформа-сервер (диск с неоновым ободом)
+    const t = performance.now() / 1000;
+    const pad = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.2, cx, cy, R * 1.1);
+    pad.addColorStop(0, '#26365c');
+    pad.addColorStop(0.7, '#16223f');
+    pad.addColorStop(1, '#0c1430');
+    ctx.fillStyle = pad;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+
+    // неоновый обод
+    ctx.strokeStyle = 'rgba(95,214,255,0.5)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx, cy, R - 2, 0, TAU); ctx.stroke();
+
+    // «стойка»: горизонтальные слоты с мигающими LED-индикаторами
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R - 4, 0, TAU); ctx.clip();
+    const leds = ['#6ee87a', '#5fd6ff', '#ffd24a'];
+    for (let i = -2; i <= 2; i++) {
+      const ly = cy + i * 18;
+      const hw = Math.sqrt(Math.max(0, (R - 8) * (R - 8) - (i * 18) * (i * 18)));
+      ctx.strokeStyle = 'rgba(120,180,255,0.12)'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(cx - hw, ly); ctx.lineTo(cx + hw, ly); ctx.stroke();
+      const blink = 0.5 + 0.5 * Math.sin(t * 3 + i);
+      ctx.fillStyle = leds[(i + 2) % 3];
+      ctx.globalAlpha = 0.4 + blink * 0.6;
+      ctx.beginPath(); ctx.arc(cx - hw + 8, ly, 2.5, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + hw - 8, ly, 2.5, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+
+    // Светящееся ядро-сервер (cyan)
+    const coreR = 20 + Math.sin(t * 2) * 2;
+    const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR * 2.2);
+    core.addColorStop(0, '#e6fbff');
+    core.addColorStop(0.4, '#5fd6ff');
+    core.addColorStop(1, 'rgba(95,214,255,0)');
+    ctx.fillStyle = core;
+    ctx.beginPath(); ctx.arc(cx, cy, coreR * 2.2, 0, TAU); ctx.fill();
+
+    // HP-кольцо вокруг ядра
+    const frac = clamp(Game.hp / CFG.CLUSTER_HP, 0, 1);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.arc(cx, cy, R + 9, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = frac > 0.5 ? CFG.COL_HP_HI : frac > 0.25 ? CFG.COL_HP_MID : CFG.COL_HP_LO;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, R + 9, -Math.PI / 2, -Math.PI / 2 + TAU * frac);
+    ctx.stroke();
+
+    // --- Лягушка-защитник ---
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(this.aim + Math.PI / 2);   // смотрит на курсор
+    ctx.scale(this.sx, this.sy);
+    const fr = 26;
+
+    // тело
+    const fb = ctx.createRadialGradient(-fr * 0.3, -fr * 0.4, fr * 0.2, 0, 0, fr * 1.3);
+    fb.addColorStop(0, '#9bf3a4');
+    fb.addColorStop(0.6, '#6ee87a');
+    fb.addColorStop(1, '#3fae57');
+    ctx.fillStyle = fb;
+    ctx.beginPath();
+    ctx.ellipse(0, 4, fr * 0.95, fr, 0, 0, TAU);
+    ctx.fill();
+
+    // лапки
+    ctx.fillStyle = '#4fc265';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(sx * fr * 0.8, fr * 0.6, fr * 0.28, fr * 0.16, sx * 0.5, 0, TAU);
+      ctx.fill();
+    }
+
+    // глаза (бугорки сверху-впереди)
+    for (const sx of [-1, 1]) {
+      const ex = sx * fr * 0.42, ey = -fr * 0.55;
+      ctx.fillStyle = '#bdf7c5';
+      ctx.beginPath(); ctx.arc(ex, ey, fr * 0.34, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(ex, ey, fr * 0.24, 0, TAU); ctx.fill();
+      if (this.blink <= 0) {
+        ctx.fillStyle = '#10261a';
+        ctx.beginPath(); ctx.arc(ex, ey - fr * 0.05, fr * 0.13, 0, TAU); ctx.fill();
+      } else {
+        ctx.strokeStyle = '#10261a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(ex - fr*0.2, ey); ctx.lineTo(ex + fr*0.2, ey); ctx.stroke();
+      }
+    }
+    // рот (улыбка)
+    ctx.strokeStyle = '#2c6e3d'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, -fr * 0.05, fr * 0.3, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+
+    ctx.restore();
+  },
+};
+
+/* ============================================================================
+   ДЕМИР — фоновый талисман (пасхалка)
+   ========================================================================== */
+const DEMIR_PHRASES = ['Қалайсың братан?!', 'Деплой!'];
+class Demir {
+  constructor(big) {
+    this.big = big;
+    this.lane = pick(['top', 'bottom']);
+    this.scale = big ? 1.35 : 1;
+    const dirRight = Math.random() < 0.5;
+    this.dir = dirRight ? 1 : -1;
+    const speed = (big ? 320 : 200) * rand(0.9, 1.15);
+    this.vx = speed * this.dir;
+    this.y = this.lane === 'top' ? 92 : H - 70;
+    this.x = dirRight ? -60 : W + 60;
+    this.t = 0;
+    this.phrase = pick(DEMIR_PHRASES);
+    this.dead = false;
+    Sound.cheer(big);
+  }
+  update(dt) {
+    this.t += dt;
+    this.x += this.vx * dt;
+    if ((this.dir > 0 && this.x > W + 80) || (this.dir < 0 && this.x < -80)) this.dead = true;
+  }
+  draw(ctx) {
+    const bob = Math.sin(this.t * 12) * 5;          // прыжок вверх-вниз
+    const sway = Math.sin(this.t * 6) * 0.12;        // покачивание
+    const x = this.x, y = this.y + bob;
+    const s = this.scale;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(sway);
+    ctx.scale(s * this.dir, s);
+
+    // тень
+    ctx.globalAlpha = 0.25; ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.ellipse(0, 34 - bob * 0.5, 16, 5, 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // ножки (вразвалочку)
+    const step = Math.sin(this.t * 12);
+    ctx.strokeStyle = '#3a2a55'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-4, 20); ctx.lineTo(-7 + step * 6, 33); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(4, 20); ctx.lineTo(7 - step * 6, 33); ctx.stroke();
+
+    // тело
+    ctx.fillStyle = '#ff9f45';
+    ctx.beginPath(); ctx.ellipse(0, 8, 12, 15, 0, 0, TAU); ctx.fill();
+    // ручки
+    ctx.strokeStyle = '#f4d6b0'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(-10, 4); ctx.lineTo(-16, 12 + step * 5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, 4); ctx.lineTo(16, 12 - step * 5); ctx.stroke();
+
+    // голова
+    ctx.fillStyle = '#f4d6b0';
+    ctx.beginPath(); ctx.arc(0, -12, 11, 0, TAU); ctx.fill();
+    // глазки
+    ctx.fillStyle = '#2a1a3a';
+    ctx.beginPath(); ctx.arc(-3.5, -13, 1.6, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(3.5, -13, 1.6, 0, TAU); ctx.fill();
+    // улыбка
+    ctx.strokeStyle = '#8a5a3a'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, -10, 4, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
+
+    // пышная кудрявая шевелюра (несколько перекрывающихся кружков)
+    ctx.fillStyle = '#a9743f';
+    const curls = [[-8,-20,6],[-3,-24,7],[4,-23,6.5],[9,-19,5.5],[-10,-15,5],[10,-14,5],[0,-26,6]];
+    for (const [cx, cy, cr] of curls) {
+      ctx.beginPath(); ctx.arc(cx, cy, cr, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+
+    // Речевой пузырь (рисуем без зеркалирования, чтобы текст читался)
+    const bw = this.big ? 150 : 120;
+    const by = y - 48 * s;
+    ctx.font = `700 ${this.big ? 16 : 14}px system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(this.phrase).width + 22;
+    const w = Math.max(60, tw);
+    roundRect(ctx, x - w / 2, by - 16, w, 30, 12);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)'; ctx.fill();
+    // хвостик пузыря
+    ctx.beginPath();
+    ctx.moveTo(x - 6, by + 13); ctx.lineTo(x + 6, by + 13); ctx.lineTo(x, by + 24);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#2a1a3a';
+    ctx.fillText(this.phrase, x, by - 1);
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ============================================================================
+   ФОН — вода пруда, блики/рябь (параллакс), кувшинки, виньетка
+   ========================================================================== */
+const Background = {
+  pads: [], glints: [], ripples: [], rippleT: 0,
+  init() {
+    this.pads = [];
+    for (let i = 0; i < 5; i++) {
+      this.pads.push({ x: rand(0, W), y: rand(0, H), r: rand(28, 60), a: rand(0.05, 0.12) });
+    }
+    this.glints = [];
+    for (let i = 0; i < 40; i++) {
+      this.glints.push({ x: rand(0, W), y: rand(0, H), r: rand(0.6, 2.2),
+                         ph: rand(0, TAU), sp: rand(0.5, 1.5), dx: rand(-6, 6) });
+    }
+  },
+  update(dt) {
+    this.rippleT -= dt;
+    if (this.rippleT <= 0) {
+      this.rippleT = rand(0.6, 1.4);
+      this.ripples.push({ x: rand(0, W), y: rand(0, H), r: 4, max: rand(40, 90), life: 1 });
+    }
+    for (const r of this.ripples) { r.r += dt * 40; r.life -= dt * 0.6; }
+    this.ripples = this.ripples.filter(r => r.life > 0);
+  },
+  draw(ctx) {
+    const t = performance.now() / 1000;
+    // Градиент воды
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, '#1b2a4a');
+    g.addColorStop(1, '#2d1b4e');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // Дальние «узлы» сети (фоновые пятна, техно-тинт)
+    for (const p of this.pads) {
+      ctx.globalAlpha = p.a;
+      ctx.fillStyle = '#2f6f9f';
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, p.r, p.r * 0.7, 0, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Рябь (расходящиеся кольца)
+    for (const r of this.ripples) {
+      ctx.globalAlpha = r.life * 0.15;
+      ctx.strokeStyle = '#bcd4ff'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Блики (параллакс мерцание)
+    for (const gl of this.glints) {
+      const a = 0.15 + 0.15 * Math.sin(t * gl.sp + gl.ph);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = '#cfe0ff';
+      ctx.beginPath();
+      ctx.arc(gl.x + Math.sin(t * 0.3 + gl.ph) * gl.dx, gl.y, gl.r, 0, TAU);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+  vignette(ctx) {
+    // на боссе виньетка усиливается и стягивается — момент напряжения
+    const boss = Game.bossActive;
+    const inner = (boss ? 0.18 : 0.3) * Math.min(W, H);
+    const edge = boss ? 0.8 : 0.6;
+    const g = ctx.createRadialGradient(center.x, center.y, inner,
+                                       center.x, center.y, Math.max(W, H) * 0.75);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(1, `rgba(4,4,16,${edge})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  },
+};
+
+/* ============================================================================
+   ИГРА — состояние, волны, очки, апгрейды
+   ========================================================================== */
+const Game = {
+  state: 'start',       // start | playing | wavebreak | gameover
+  enemies: [], particles: [], texts: [],
+  demir: null, demirT: rand(CFG.DEMIR_MIN, CFG.DEMIR_MAX),
+  hp: CFG.CLUSTER_HP, score: 0, best: 0,
+  wave: 0, toSpawn: [], spawnTimer: 0, spawnInt: CFG.WAVE_SPAWN_INT,
+  comboStreak: 0, comboTimer: 0,
+  energy: 0,
+  goldTimer: rand(CFG.GOLD_MIN, CFG.GOLD_MAX),
+  breakTimer: 0, banner: null,
+  shake: 0, flash: 0,
+  hook: null, hookLvl: null,
+  breakButtons: [],
+  tongues: [], tongue: null,        // пул «языков» (для мульти-выстрела); tongue = алиас на первый
+  volleyActive: false, fireCD: 0,   // кулдаун залпа на уровне игры
+  boss: null, bossActive: false,
+
+  reset() {
+    this.enemies = []; this.particles = []; this.texts = [];
+    this.hp = CFG.CLUSTER_HP; this.score = 0; this.wave = 0;
+    this.comboStreak = 0; this.comboTimer = 0; this.energy = 0;
+    this.shake = 0; this.flash = 0;
+    this.goldTimer = rand(CFG.GOLD_MIN, CFG.GOLD_MAX);
+    this.demir = null; this.demirT = rand(CFG.DEMIR_MIN, CFG.DEMIR_MAX);
+    this.boss = null; this.bossActive = false;
+    this.hook = { length: CFG.HOOK_LENGTH, speed: CFG.HOOK_SPEED,
+                  retract: CFG.HOOK_RETRACT, cooldown: CFG.HOOK_COOLDOWN,
+                  maxChain: CFG.CHAIN_DEFAULT, shots: 1, tipR: CFG.HOOK_TIP_R };
+    this.hookLvl = { len: 0, spd: 0, cd: 0, chain: 0, shots: 0, net: 0 };
+    this.tongues = [new Tongue(), new Tongue(), new Tongue()];   // пул на макс. число выстрелов
+    this.tongue = this.tongues[0];
+    this.volleyActive = false; this.fireCD = 0;
+    Time.reset();
+    Sound.bossMode = false;
+  },
+
+  // Залп файрвола: 1..N «языков» веером (мульти-выстрел). Кулдаун — после возврата всех.
+  fire(tx, ty) {
+    if (this.state !== 'playing' || this.volleyActive || this.fireCD > 0) return;
+    const mx = center.x + Math.cos(player.aim) * 16;
+    const my = center.y + Math.sin(player.aim) * 16;
+    const baseAng = Math.atan2(ty - my, tx - mx);
+    const shots = this.hook.shots;
+    for (let i = 0; i < shots; i++) {
+      let off = 0;
+      if (shots === 2) off = (i === 0 ? -1 : 1) * CFG.FAN_SPREAD * 0.6;
+      else if (shots >= 3) off = (i - 1) * CFG.FAN_SPREAD;
+      this.tongues[i].fireDir(baseAng + off);
+    }
+    this.volleyActive = true;
+    Sound.shoot();
+    player.squash(0.7, 1.3);
+  },
+
+  start() {
+    this.reset();
+    this.state = 'playing';
+    this.startWave(1);
+    Sound.startMusic();
+  },
+
+  startWave(n) {
+    this.wave = n;
+    this.spawnInt = Math.max(CFG.WAVE_SPAWN_MIN, CFG.WAVE_SPAWN_INT - (n - 1) * CFG.WAVE_SPAWN_ACCEL);
+    this.spawnTimer = 0.18;                    // первый спавн почти сразу
+    this.toSpawn = this.buildWave(n);          // обычный трафик есть в каждой волне (вариативность)
+
+    // мгновенная «затравка», чтобы карта не пустовала в первые секунды
+    const seed = Math.min(CFG.WAVE_SEED, this.toSpawn.length);
+    for (let i = 0; i < seed; i++) this.enemies.push(new Enemy(this.toSpawn.shift()));
+
+    if (n % CFG.BOSS_EVERY === 0) this.startBoss(n);   // BOSS_EVERY=1 → босс в каждой волне
+    else this.banner = { text: 'WAVE ' + n, t: 2.0 };
+    this.state = 'playing';
+  },
+
+  startBoss(n) {
+    const keys = Object.keys(BOSS_TYPES);
+    const idx = (Math.floor(n / CFG.BOSS_EVERY) - 1) % keys.length;
+    const boss = new Enemy(keys[idx]);
+    const extra = Math.floor(n / CFG.BOSS_EVERY - 1) * CFG.BOSS_HP_GROW;  // растёт с волнами
+    boss.maxHp += extra; boss.hp = boss.maxHp;
+    this.enemies.push(boss);
+    this.boss = boss; this.bossActive = true;
+    Sound.bossMode = true;
+    this.banner = { text: 'BOSS', t: 2.4 };
+  },
+
+  spawnMinion(boss) {
+    if (this.enemies.length > 38) return;     // лимит роя
+    const e = new Enemy(Math.random() < 0.5 ? 'fast' : 'bug');
+    e.x = boss.x + rand(-30, 30);
+    e.y = boss.y + rand(-30, 30);
+    this.enemies.push(e);
+  },
+
+  buildWave(n) {
+    const count = CFG.WAVE_BASE_COUNT + (n - 1) * CFG.WAVE_COUNT_GROW;
+    const w = {
+      bug:    Math.max(1, 6 - n * 0.45),
+      fast:   n >= 2 ? 2 + n * 0.25 : 0,
+      tank:   n >= 3 ? 1 + n * 0.18 : 0,
+      bomber: n >= 2 ? 0.6 + n * 0.22 : 0,
+    };
+    const list = [];
+    for (let i = 0; i < count; i++) list.push(pickWeighted(w));
+    // лёгкое перемешивание
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  },
+
+  // --- События геймплея ---
+  onCatch(e) { this.resolveCatch([e]); },     // одиночная поимка = цепь из одного
+
+  // Поимка цепочки (1+ врагов разом): очки, комбо, бонус за цепь, хитстоп/слоу-мо.
+  resolveCatch(list) {
+    list = list.filter(e => !e.dead);
+    if (!list.length) return;
+    player.eat();
+
+    const preStreak = this.comboStreak;
+    let totalPts = 0, anyGold = false;
+    for (const e of list) {
+      e.dead = true;
+      if (this.comboTimer > 0) this.comboStreak = Math.min(CFG.COMBO_MAX, this.comboStreak + 1);
+      else this.comboStreak = 1;
+      this.comboTimer = CFG.COMBO_WINDOW;
+
+      let pts = e.pts * this.comboStreak;
+      if (e.gold) {
+        anyGold = true;
+        pts = e.pts * 5;
+        this.hp = Math.min(CFG.CLUSTER_HP, this.hp + CFG.GOLD_HEAL);
+        this.texts.push(new FloatText(center.x, center.y - 70, '+' + CFG.GOLD_HEAL + '% UPTIME', CFG.COL_HP_HI, 26));
+        Sound.ding();
+      }
+      totalPts += pts;
+      this.energy += e.pts;
+      this.burst(center.x, center.y, e.glow, e.gold ? 28 : 12);
+    }
+
+    // флавор-биты и статус «дропа»
+    this.bits(center.x, center.y, '#7affc0', 8);
+    this.texts.push(new FloatText(center.x, center.y - 55, pick(['403 BLOCKED', 'DROPPED', 'BLOCKED 🔥', '403']), '#5fffc0', 18));
+
+    // бонус за цепочку
+    const chainN = list.length;
+    if (chainN >= 2) {
+      const bonus = (chainN - 1) * CFG.CHAIN_BONUS * this.comboStreak;
+      totalPts += bonus;
+      this.texts.push(new FloatText(center.x, center.y - 130, 'CHAIN x' + chainN + '  +' + bonus, '#ff9fd0', 24 + chainN * 2));
+    }
+
+    this.score += totalPts;
+    this.texts.push(new FloatText(center.x, center.y - 30, '+' + totalPts, anyGold ? '#ffe27a' : '#ffffff', 22 + this.comboStreak));
+    if (this.comboStreak >= 2) this.texts.push(new FloatText(center.x, center.y - 100, 'COMBO x' + this.comboStreak + '!', '#ffd24a', 20 + this.comboStreak * 2));
+    this.splash(center.x, center.y);
+    Sound.catch(this.comboStreak);
+    this.addShake(4 + this.comboStreak * 1.2 + chainN * 1.5);
+
+    // хитстоп + слоу-мо
+    const heavy = chainN >= 3 || list.some(e => e.type === 'tank');
+    Time.freeze(heavy ? CFG.HITSTOP_HEAVY : CFG.HITSTOP_NORMAL);
+    if (anyGold) Time.slowmo(CFG.SLOWMO_DUR, CFG.SLOWMO_SCALE);
+    // слоу-мо в момент пересечения порога большого комбо (один раз)
+    if (preStreak < CFG.COMBO_SLOWMO && this.comboStreak >= CFG.COMBO_SLOWMO) {
+      Time.slowmo(CFG.SLOWMO_DUR * 0.8, CFG.SLOWMO_SCALE + 0.05);
+    }
+  },
+
+  // Попадание хуком по боссу: урон по HP + отброс + хитстоп.
+  hitBoss(boss, hx, hy) {
+    if (boss.dead) return;
+    boss.hp -= 1;
+    boss.stun = CFG.BOSS_STUN;
+    boss.hitFlash = 1;
+    const a = Math.atan2(boss.y - center.y, boss.x - center.x);   // отброс от кластера
+    boss.kvx = Math.cos(a) * CFG.BOSS_KNOCKBACK;
+    boss.kvy = Math.sin(a) * CFG.BOSS_KNOCKBACK;
+
+    player.eat();
+    if (this.comboTimer > 0) this.comboStreak = Math.min(CFG.COMBO_MAX, this.comboStreak + 1);
+    else this.comboStreak = 1;
+    this.comboTimer = CFG.COMBO_WINDOW;
+
+    this.burst(hx, hy, boss.glow, 18);
+    this.addShake(9);
+    Sound.catch(2);
+    Time.freeze(CFG.HITSTOP_BOSS);
+    this.texts.push(new FloatText(hx, hy, 'HIT!', '#ffd24a', 22));
+
+    if (boss.hp <= 0) this.killBoss(boss);
+  },
+
+  killBoss(boss) {
+    boss.dead = true;
+    this.bossActive = false;
+    Sound.bossMode = false;
+    const bonus = CFG.BOSS_SCORE * this.wave;
+    this.score += bonus;
+    this.texts.push(new FloatText(boss.x, boss.y, 'BOSS DOWN! +' + bonus, '#ffe27a', 40));
+    // крупный взрыв
+    this.burst(boss.x, boss.y, boss.glow, 50);
+    this.burst(boss.x, boss.y, '#ffffff', 30);
+    this.splash(boss.x, boss.y);
+    this.addShake(28);
+    Sound.explode();
+    Time.slowmo(CFG.SLOWMO_DUR, CFG.SLOWMO_SCALE);     // короткое слоу-мо на добивании
+    if (!this.demir) this.demir = new Demir(true);
+  },
+
+  bomberHit(e) {
+    e.dead = true;
+    this.damage(e.dmg, e.x, e.y, true);
+    this.burst(e.x, e.y, '#ff5a6e', 34);
+    this.addShake(16);
+    Sound.explode();
+  },
+
+  damage(amount, x, y, big) {
+    if (this.state !== 'playing') return;
+    this.hp -= amount;
+    this.flash = Math.min(1, this.flash + (big ? 0.6 : 0.25));
+    this.addShake(big ? 14 : 5);
+    this.texts.push(new FloatText(x, y, '500  -' + amount + '% UPTIME', '#ff8090', 18));
+    if (!big) Sound.hurt();
+    if (this.hp <= 0) { this.hp = 0; this.gameOver(); }
+  },
+
+  gameOver() {
+    this.state = 'gameover';
+    this.bossActive = false;
+    Sound.bossMode = false;
+    this.best = Math.max(this.best, this.score);
+  },
+
+  // --- Партиклы ---
+  burst(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, TAU), s = rand(60, 320);
+      this.particles.push(new Particle(x, y, {
+        vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+        life: rand(0.3, 0.7), r: rand(2, 5), color, drag: 0.9,
+      }));
+    }
+  },
+  splash(x, y) {
+    for (let i = 0; i < 10; i++) {
+      const a = rand(-Math.PI, 0), s = rand(80, 240);
+      this.particles.push(new Particle(x, y, {
+        vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+        life: rand(0.4, 0.8), r: rand(2, 4), color: '#bcd4ff', grav: 600, drag: 0.98, glow: false,
+      }));
+    }
+  },
+  spawnSpark(x, y, color, life) {
+    const a = rand(0, TAU), s = rand(20, 90);
+    this.particles.push(new Particle(x, y, {
+      vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      life: life * rand(0.6, 1), r: rand(1.5, 3), color, drag: 0.9,
+    }));
+  },
+  // Рассыпающиеся биты 0/1 при дропе запроса
+  bits(x, y, color, n) {
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, TAU), s = rand(50, 220);
+      this.particles.push(new Particle(x, y, {
+        vx: Math.cos(a) * s, vy: Math.sin(a) * s - 50,
+        life: rand(0.5, 0.95), r: rand(1.8, 3), color, drag: 0.92,
+        char: Math.random() < 0.5 ? '0' : '1',
+      }));
+    }
+  },
+  addShake(v) { this.shake = Math.min(28, this.shake + v); },
+
+  // --- Апгрейды файрвола (между волнами) ---
+  upgradeCost(kind) {
+    const base = { len: 40, spd: 40, cd: 50, chain: 60, shots: 90, net: 45 }[kind] || 40;
+    return Math.floor(base * Math.pow(1.7, this.hookLvl[kind]));
+  },
+  upgradeMaxed(kind) {
+    if (kind === 'chain') return this.hook.maxChain >= CFG.CHAIN_MAX;
+    if (kind === 'shots') return this.hook.shots   >= CFG.SHOTS_MAX;
+    if (kind === 'net')   return this.hookLvl.net  >= CFG.NET_MAX;
+    return false;
+  },
+  buyUpgrade(kind) {
+    if (this.upgradeMaxed(kind)) return;
+    const cost = this.upgradeCost(kind);
+    if (this.energy < cost) return;
+    this.energy -= cost;
+    this.hookLvl[kind]++;
+    if (kind === 'len')   this.hook.length += 55;
+    if (kind === 'spd')   { this.hook.speed += 220; this.hook.retract += 160; }
+    if (kind === 'cd')    this.hook.cooldown = Math.max(0.12, this.hook.cooldown * 0.85);
+    if (kind === 'chain') this.hook.maxChain = Math.min(CFG.CHAIN_MAX, this.hook.maxChain + 1);
+    if (kind === 'shots') this.hook.shots    = Math.min(CFG.SHOTS_MAX, this.hook.shots + 1);
+    if (kind === 'net')   this.hook.tipR += CFG.NET_STEP;
+    Sound.upgrade();
+    this.texts.push(new FloatText(mouse.x, mouse.y, 'UPGRADE!', '#7affc0', 22));
+  },
+
+  // --- Главное обновление ---
+  // rdt — реальный дельта-тайм; геймплей идёт на dt = rdt * Time.scale (хитстоп/слоу-мо),
+  // а UI/фон/Демир/тряска — на реальном rdt, чтобы интерфейс не «залипал».
+  update(rdt) {
+    Time.update(rdt);
+    const dt = rdt * Time.scale;
+
+    Background.update(rdt);
+
+    // Демир — всегда фоном (кроме старта), на реальном времени
+    if (this.state !== 'start') {
+      this.demirT -= rdt;
+      if (!this.demir && this.demirT <= 0) {
+        this.demir = new Demir(false);
+        this.demirT = rand(CFG.DEMIR_MIN, CFG.DEMIR_MAX);
+      }
+      if (this.demir) { this.demir.update(rdt); if (this.demir.dead) this.demir = null; }
+    }
+
+    // затухание тряски/вспышки (реальное время)
+    this.shake = Math.max(0, this.shake - rdt * 40);
+    this.flash = Math.max(0, this.flash - rdt * 1.5);
+
+    if (this.state === 'playing') {
+      player.update(rdt);   // аим/моргание/squash — отзывчивы вне зависимости от слоу-мо
+
+      // таймер комбо (геймплей)
+      if (this.comboTimer > 0) { this.comboTimer -= dt; if (this.comboTimer <= 0) this.comboStreak = 0; }
+
+      // спавн волны
+      if (this.toSpawn.length > 0) {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          this.enemies.push(new Enemy(this.toSpawn.shift()));
+          this.spawnTimer = this.spawnInt;
+        }
+      }
+
+      // золотой враг
+      this.goldTimer -= dt;
+      if (this.goldTimer <= 0) {
+        this.goldTimer = rand(CFG.GOLD_MIN, CFG.GOLD_MAX);
+        if (!this.enemies.some(e => e.gold)) {
+          this.enemies.push(new Enemy('gold'));
+          if (!this.demir) this.demir = new Demir(true); // Демир радуется
+        }
+      }
+
+      // обновление сущностей (геймплей — на dt)
+      for (const t of this.tongues) t.update(dt, this.enemies);
+      // кулдаун залпа стартует после возврата ВСЕХ языков
+      if (this.volleyActive && this.tongues.every(t => t.state === 'idle')) {
+        this.volleyActive = false;
+        this.fireCD = this.hook.cooldown;
+      }
+      if (this.fireCD > 0) this.fireCD -= dt;
+      for (const e of this.enemies) e.update(dt);
+      this.enemies = this.enemies.filter(e => !e.dead);
+
+      // завершение волны (босс и прислужники тоже должны быть зачищены)
+      if (this.toSpawn.length === 0 && this.enemies.filter(e => !e.gold).length === 0
+          && !this.enemies.some(e => e.caught)) {
+        this.enterBreak();
+      }
+    }
+
+    if (this.state === 'wavebreak') {
+      player.update(rdt);
+      this.breakTimer -= rdt;
+      if (this.breakTimer <= 0) this.startWave(this.wave + 1);
+    }
+
+    // партиклы/тексты — геймплейные, замедляются вместе со временем
+    for (const p of this.particles) p.update(dt);
+    this.particles = this.particles.filter(p => !p.dead);
+    for (const t of this.texts) t.update(dt);
+    this.texts = this.texts.filter(t => !t.dead);
+
+    if (this.banner) { this.banner.t -= rdt; if (this.banner.t <= 0) this.banner = null; }
+  },
+
+  enterBreak() {
+    this.state = 'wavebreak';
+    this.breakTimer = CFG.WAVE_BREAK;
+    this.banner = { text: 'WAVE ' + this.wave + ' CLEARED!', t: 2 };
+    // Демир пробегает быстрее в честь успеха
+    if (!this.demir) this.demir = new Demir(true);
+  },
+};
+
+/* ============================================================================
+   ОТРИСОВКА HUD И ОВЕРЛЕЕВ
+   ========================================================================== */
+function drawHUD(ctx) {
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+
+  // Счёт
+  ctx.font = '900 30px system-ui, sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8;
+  ctx.fillText(Game.score.toLocaleString('en-US'), 18, 16);
+  ctx.shadowBlur = 0;
+
+  // Волна
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.fillStyle = '#9fb4e0';
+  ctx.fillText('WAVE ' + Game.wave, 18, 50);
+
+  // Энергия
+  ctx.fillStyle = '#7affc0';
+  ctx.fillText('⚡ ' + Game.energy, 100, 50);
+
+  // Комбо (по центру сверху)
+  if (Game.comboStreak >= 2) {
+    const a = clamp(Game.comboTimer / CFG.COMBO_WINDOW, 0, 1);
+    ctx.textAlign = 'center';
+    ctx.font = `900 ${24 + Game.comboStreak * 2}px system-ui, sans-serif`;
+    ctx.fillStyle = `rgba(255,210,74,${0.6 + a * 0.4})`;
+    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8;
+    ctx.fillText('COMBO x' + Game.comboStreak, center.x, 16);
+    ctx.shadowBlur = 0;
+    // таймер-полоска комбо
+    ctx.fillStyle = 'rgba(255,210,74,0.8)';
+    ctx.fillRect(center.x - 60, 52, 120 * a, 4);
+  }
+
+  // Полоса HP босса вверху экрана
+  if (Game.bossActive && Game.boss && !Game.boss.dead) {
+    const b = Game.boss;
+    const bw = Math.min(520, W * 0.6), bh = 16, bx = center.x - bw / 2, by = 82;
+    const frac = clamp(b.hp / b.maxHp, 0, 1);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';   // имя сидит НАД полосой
+    ctx.font = '800 14px system-ui, sans-serif';
+    ctx.fillStyle = '#ffb3c0';
+    ctx.fillText('☠ ' + b.name + ' ☠', center.x, by - 6);
+    roundRect(ctx, bx - 3, by - 3, bw + 6, bh + 6, 8);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill();
+    const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    grad.addColorStop(0, b.color); grad.addColorStop(1, b.glow);
+    roundRect(ctx, bx, by, bw * frac, bh, 6);
+    ctx.fillStyle = grad; ctx.fill();
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(b.hp + ' / ' + b.maxHp, center.x, by + bh / 2 + 1);
+  }
+
+  // Uptime-надпись у кластера (HP кластера = аптайм сервера)
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '700 13px ui-monospace, "SF Mono", system-ui, sans-serif';
+  ctx.fillStyle = '#dfe8ff';
+  ctx.fillText('UPTIME ' + Math.ceil(Game.hp) + '%', center.x, center.y + CFG.CLUSTER_R + 26);
+
+  // Подсказка кулдауна (тонкое кольцо под лягушкой)
+  if (Game.fireCD > 0) {
+    const f = 1 - Game.fireCD / Game.hook.cooldown;
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, 14, -Math.PI / 2, -Math.PI / 2 + TAU * f);
+    ctx.stroke();
+  }
+}
+
+function drawCrosshair(ctx) {
+  if (Game.state !== 'playing') return;
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 12, 0, TAU); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(mouse.x - 18, mouse.y); ctx.lineTo(mouse.x - 6, mouse.y);
+  ctx.moveTo(mouse.x + 6, mouse.y); ctx.lineTo(mouse.x + 18, mouse.y);
+  ctx.moveTo(mouse.x, mouse.y - 18); ctx.lineTo(mouse.x, mouse.y - 6);
+  ctx.moveTo(mouse.x, mouse.y + 6); ctx.lineTo(mouse.x, mouse.y + 18);
+  ctx.stroke();
+}
+
+function drawBanner(ctx) {
+  if (!Game.banner) return;
+  const b = Game.banner;
+  const isBoss = b.text === 'BOSS';
+  const a = clamp(b.t, 0, 1) * clamp((2.2 - b.t) * 2, 0, 1);
+  ctx.globalAlpha = a;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const scale = isBoss ? 1 + Math.sin(performance.now() / 120) * 0.06 : 1;
+  ctx.font = `900 ${(isBoss ? 84 : 56) * scale}px system-ui, sans-serif`;
+  ctx.fillStyle = isBoss ? '#ff5a6e' : '#fff';
+  ctx.shadowColor = isBoss ? 'rgba(255,90,110,0.9)' : 'rgba(255,210,74,0.8)';
+  ctx.shadowBlur = isBoss ? 36 : 24;
+  ctx.fillText(b.text, center.x, center.y - 150);
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
+}
+
+function drawStart(ctx) {
+  ctx.fillStyle = 'rgba(8,12,30,0.55)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.font = '900 72px system-ui, sans-serif';
+  ctx.fillStyle = '#6ee87a';
+  ctx.shadowColor = 'rgba(110,232,122,0.6)'; ctx.shadowBlur = 30;
+  ctx.fillText('CLUSTER DEFENSE', center.x, center.y - 110);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillStyle = '#cfe0ff';
+  ctx.fillText('Defend the HTTP cluster — your firewall tongue 🐸', center.x, center.y - 50);
+
+  // мини-инструкция
+  ctx.font = '500 16px system-ui, sans-serif';
+  ctx.fillStyle = '#9fb4e0';
+  ctx.fillText('Aim with mouse • Click to fire the firewall • Caught requests are safely dropped', center.x, center.y - 14);
+  ctx.fillText('Requests that reach the server drain UPTIME. Grab exploits (0-DAY) first!', center.x, center.y + 12);
+  ctx.fillStyle = '#ff9fd0';
+  ctx.fillText('Upgrade your firewall (double-shot, chain, wider net) • Every wave has a BOSS', center.x, center.y + 38);
+
+  // пульсирующая кнопка
+  const pulse = 1 + Math.sin(performance.now() / 300) * 0.05;
+  ctx.font = `900 ${30 * pulse}px system-ui, sans-serif`;
+  ctx.fillStyle = '#ffd24a';
+  ctx.fillText('▶ CLICK TO START', center.x, center.y + 92);
+}
+
+function drawBreak(ctx) {
+  ctx.fillStyle = 'rgba(8,12,30,0.45)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.font = '900 44px system-ui, sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('INTERMISSION', center.x, center.y - 170);
+
+  ctx.font = '600 18px system-ui, sans-serif';
+  ctx.fillStyle = '#9fb4e0';
+  ctx.fillText('WAVE ' + (Game.wave + 1) + ' in ' + Math.ceil(Game.breakTimer) + 's  •  ⚡ Energy: ' + Game.energy,
+               center.x, center.y - 128);
+
+  // апгрейды-карточки файрвола
+  const shotsTitle = Game.hook.shots >= 2 ? 'Triple-shot' : 'Double-shot';
+  const ups = [
+    { kind: 'shots', icon: '⋔', title: shotsTitle,       desc: 'shots: ' + Game.hook.shots + ' → ' + (Game.hook.shots + 1) },
+    { kind: 'chain', icon: '⛓', title: 'Chain firewall',  desc: 'targets: ' + Game.hook.maxChain + ' → ' + (Game.hook.maxChain + 1) },
+    { kind: 'net',   icon: '◎', title: 'Wider net',       desc: '+catch radius' },
+    { kind: 'len',   icon: '↔', title: 'Longer reach',    desc: '+55 range' },
+    { kind: 'spd',   icon: '»',  title: 'Faster firewall', desc: '+speed' },
+    { kind: 'cd',    icon: '⟳', title: 'Lower cooldown',  desc: '-15% cooldown' },
+  ];
+  const N = ups.length, gap = 16, ch = 132;
+  const cw = Math.max(120, Math.min(168, (W * 0.94 - (N - 1) * gap) / N));
+  const totalW = N * cw + (N - 1) * gap;
+  let bx = center.x - totalW / 2;
+  const by = center.y - 60;
+  Game.breakButtons = [];
+
+  for (const u of ups) {
+    const maxed = Game.upgradeMaxed(u.kind);
+    const cost = Game.upgradeCost(u.kind);
+    const afford = !maxed && Game.energy >= cost;
+    roundRect(ctx, bx, by, cw, ch, 16);
+    ctx.fillStyle = afford ? 'rgba(40,60,110,0.85)' : 'rgba(30,36,60,0.7)';
+    ctx.fill();
+    ctx.strokeStyle = afford ? '#7affc0' : maxed ? 'rgba(255,210,74,0.4)' : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2; ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = afford ? '#fff' : '#7a8499';
+    ctx.font = '900 36px system-ui, sans-serif';
+    ctx.fillText(u.icon, bx + cw / 2, by + 34);
+    ctx.font = '800 15px system-ui, sans-serif';
+    ctx.fillText(u.title, bx + cw / 2, by + 68);
+    ctx.font = '500 12px system-ui, sans-serif';
+    ctx.fillStyle = afford ? '#cfe0ff' : '#6a7388';
+    ctx.fillText(u.desc, bx + cw / 2, by + 90);
+    ctx.font = '800 14px system-ui, sans-serif';
+    if (maxed) {
+      ctx.fillStyle = '#ffd24a';
+      ctx.fillText('MAX', bx + cw / 2, by + 113);
+    } else {
+      ctx.fillStyle = afford ? '#ffd24a' : '#6a7388';
+      ctx.fillText('⚡ ' + cost + ' (lv.' + Game.hookLvl[u.kind] + ')', bx + cw / 2, by + 113);
+    }
+
+    Game.breakButtons.push({ x: bx, y: by, w: cw, h: ch, kind: u.kind });
+    bx += cw + gap;
+  }
+
+  // кнопка продолжить
+  const pw = 220, ph = 50, px = center.x - pw / 2, py = by + ch + 28;
+  roundRect(ctx, px, py, pw, ph, 14);
+  ctx.fillStyle = '#6ee87a'; ctx.fill();
+  ctx.fillStyle = '#0c1430'; ctx.font = '900 20px system-ui, sans-serif';
+  ctx.fillText('START WAVE ▶', center.x, py + ph / 2);
+  Game.breakButtons.push({ x: px, y: py, w: pw, h: ph, kind: 'continue' });
+}
+
+function drawGameOver(ctx) {
+  ctx.fillStyle = 'rgba(8,12,30,0.7)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.font = '900 64px system-ui, sans-serif';
+  ctx.fillStyle = '#ff5a6e';
+  ctx.shadowColor = 'rgba(255,90,110,0.6)'; ctx.shadowBlur = 26;
+  ctx.fillText('CLUSTER DOWN — 503', center.x, center.y - 120);
+  ctx.shadowBlur = 0;
+
+  ctx.font = '800 30px system-ui, sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Score: ' + Game.score.toLocaleString('en-US'), center.x, center.y - 50);
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillStyle = '#9fb4e0';
+  ctx.fillText('Reached wave ' + Game.wave, center.x, center.y - 10);
+  if (Game.best > 0) {
+    ctx.fillStyle = '#ffd24a';
+    ctx.fillText('Best: ' + Game.best.toLocaleString('en-US'), center.x, center.y + 22);
+  }
+
+  // кнопка restart
+  const pulse = 1 + Math.sin(performance.now() / 300) * 0.05;
+  const pw = 240, ph = 56, px = center.x - pw / 2, py = center.y + 70;
+  roundRect(ctx, px, py, pw, ph, 16);
+  ctx.fillStyle = '#6ee87a'; ctx.fill();
+  ctx.fillStyle = '#0c1430';
+  ctx.font = `900 ${22 * pulse}px system-ui, sans-serif`;
+  ctx.fillText('↻ RESTART', center.x, py + ph / 2);
+  Game.restartBtn = { x: px, y: py, w: pw, h: ph };
+}
+
+/* ============================================================================
+   ОСНОВНОЙ РЕНДЕР
+   ========================================================================== */
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  // мир с тряской экрана
+  ctx.save();
+  if (Game.shake > 0) {
+    ctx.translate(rand(-Game.shake, Game.shake) * 0.6, rand(-Game.shake, Game.shake) * 0.6);
+  }
+
+  Background.draw(ctx);
+
+  // кластер + лягушка
+  player.draw(ctx);
+
+  // враги
+  for (const e of Game.enemies) e.draw(ctx);
+
+  // языки файрвола (может быть несколько при мульти-выстреле)
+  for (const t of Game.tongues) t.draw(ctx);
+
+  // партиклы и тексты
+  for (const p of Game.particles) p.draw(ctx);
+  for (const t of Game.texts) t.draw(ctx);
+
+  // Демир (косметика, поверх поля но по краю)
+  if (Game.demir) Game.demir.draw(ctx);
+
+  Background.vignette(ctx);
+  ctx.restore();
+
+  // красная вспышка урона
+  if (Game.flash > 0) {
+    ctx.fillStyle = `rgba(255,40,60,${Game.flash * 0.35})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // HUD и оверлеи (без тряски)
+  if (Game.state === 'playing' || Game.state === 'wavebreak') drawHUD(ctx);
+  drawCrosshair(ctx);
+  drawBanner(ctx);
+
+  if (Game.state === 'start') drawStart(ctx);
+  else if (Game.state === 'wavebreak') drawBreak(ctx);
+  else if (Game.state === 'gameover') drawGameOver(ctx);
+}
+
+/* ============================================================================
+   ИНИЦИАЛИЗАЦИЯ / ЦИКЛ / ВВОД
+   ========================================================================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, center = { x: 0, y: 0 };
+const mouse = { x: 0, y: 0 };
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.floor(W * dpr);
+  canvas.height = Math.floor(H * dpr);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  center = { x: W / 2, y: H / 2 };
+  mouse.x = mouse.x || center.x;
+  mouse.y = mouse.y || center.y - 100;
+  Background.init();
+}
+window.addEventListener('resize', resize);
+
+// мышь
+function pointerPos(ev) {
+  const r = canvas.getBoundingClientRect();
+  const t = ev.touches ? ev.touches[0] : ev;
+  return { x: t.clientX - r.left, y: t.clientY - r.top };
+}
+canvas.addEventListener('mousemove', ev => { const p = pointerPos(ev); mouse.x = p.x; mouse.y = p.y; });
+canvas.addEventListener('touchmove', ev => { const p = pointerPos(ev); mouse.x = p.x; mouse.y = p.y; ev.preventDefault(); }, { passive: false });
+
+function handleClick(ev) {
+  const p = pointerPos(ev);
+  mouse.x = p.x; mouse.y = p.y;
+
+  // звук просыпается только после жеста пользователя
+  Sound.init(); Sound.resume();
+
+  if (Game.state === 'start') {
+    Game.start();
+    return;
+  }
+  if (Game.state === 'playing') {
+    Game.fire(p.x, p.y);
+    return;
+  }
+  if (Game.state === 'wavebreak') {
+    for (const b of Game.breakButtons) {
+      if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+        if (b.kind === 'continue') Game.startWave(Game.wave + 1);
+        else Game.buyUpgrade(b.kind);
+        return;
+      }
+    }
+    return;
+  }
+  if (Game.state === 'gameover') {
+    const b = Game.restartBtn;
+    if (b && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+      Game.start();
+    } else {
+      Game.start(); // клик где угодно тоже перезапускает
+    }
+    return;
+  }
+}
+canvas.addEventListener('mousedown', handleClick);
+canvas.addEventListener('touchstart', ev => { handleClick(ev); ev.preventDefault(); }, { passive: false });
+
+// клавиатура
+window.addEventListener('keydown', ev => {
+  if (ev.code === 'Space') {
+    ev.preventDefault();
+    Sound.init(); Sound.resume();
+    if (Game.state === 'start' || Game.state === 'gameover') Game.start();
+    else if (Game.state === 'playing') Game.fire(mouse.x, mouse.y);
+  }
+  if (ev.key === 'm' || ev.key === 'M') toggleMute();
+});
+
+// кнопка mute
+const muteBtn = document.getElementById('mute');
+function toggleMute() {
+  Sound.setMuted(!Sound.muted);
+  muteBtn.textContent = Sound.muted ? '🔇' : '🔊';
+}
+muteBtn.addEventListener('click', ev => { ev.stopPropagation(); toggleMute(); });
+
+// игровой цикл с дельта-таймом
+let last = performance.now();
+function loop(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  dt = Math.min(dt, 0.05);   // защита от лагов/вкладок в фоне
+  Game.update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// старт
+resize();
+Game.reset();
+Game.state = 'start';
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
